@@ -11,11 +11,15 @@ const steps = [
   { title: "Encrypt", body: "Your browser creates a new key for each photo and encrypts it before upload." },
   { title: "Store", body: "The encrypted file is pinned to IPFS and gets a content ID from its own bytes." },
   { title: "Register", body: "You sign one transaction that records the content IDs to your wallet." },
-  { title: "Share", body: "Add a wallet to let it view your photos. Remove it and its keys are deleted." },
+  { title: "Share", body: "Add a wallet to let it view your photos. Removing it stops access to new photos and deletes its stored keys." },
 ];
 
-const PRIVATE = ["Your photos and thumbnails", "Titles, tags and albums", "The keys that unlock each photo"];
-const PUBLIC = ["Which wallet registered a file, and when", "Encrypted content IDs", "Which wallets you've shared with"];
+const PRIVATE = ["Your photos and thumbnails", "The keys that unlock each photo", "Your vault key, which never leaves your device"];
+const PUBLIC = [
+  "On the blockchain: which wallet registered a file, and when",
+  "On the blockchain: encrypted content IDs and which wallets you've shared with",
+  "On Asgard's server: titles, tags, album names and file sizes (never put on-chain)",
+];
 
 /** The hero: a sealed photo exactly as IPFS stores it, which you can unlock right here. */
 function Specimen() {
@@ -116,7 +120,7 @@ export default function Landing() {
       <section className="mx-auto max-w-6xl px-5 py-20 sm:px-8">
         <h2 className="max-w-xl text-3xl font-bold tracking-tight">Exactly what stays private, and what doesn't</h2>
         <p className="mt-3 max-w-xl leading-relaxed text-muted">
-          Blockchains are public, so Asgard keeps everything personal off-chain and encrypted. Here is the full split.
+          Your photos are encrypted before they leave your device. Some details are not. Here is the full split.
         </p>
         <div className="mt-10 grid gap-10 md:grid-cols-2">
           <div>
@@ -131,7 +135,7 @@ export default function Landing() {
           </div>
           <div>
             <h3 className="flex items-center gap-2 text-lg font-semibold">
-              <LockOpen className="h-5 w-5 text-muted" /> Visible on the blockchain
+              <LockOpen className="h-5 w-5 text-muted" /> Not end-to-end encrypted
             </h3>
             <ul className="mt-4 space-y-3 border-l-2 border-border pl-5 text-muted">
               {PUBLIC.map((x) => (

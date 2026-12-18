@@ -4,6 +4,7 @@ import { NavLink, Outlet, useNavigate, useSearchParams } from "react-router-dom"
 import { useAccount } from "wagmi";
 import { useSession } from "@/hooks/useSession";
 import { cn, formatBytes } from "@/lib/utils";
+import { KeyUpgrade } from "./KeyUpgrade";
 import { Logo, Mark } from "./Logo";
 import { UploadDialog } from "./UploadDialog";
 import { AccountMenu, ConnectDialog, GasIndicator, NetworkBanner, ThemeToggle } from "./wallet";
@@ -70,6 +71,7 @@ export function AppLayout() {
   return (
     <div className="min-h-dvh" {...dropHandlers}>
       <NetworkBanner />
+      <KeyUpgrade />
       <div className="mx-auto flex max-w-[1680px]">
         <aside className="sticky top-0 hidden h-dvh w-60 shrink-0 flex-col px-5 py-6 md:flex">
           <Logo />

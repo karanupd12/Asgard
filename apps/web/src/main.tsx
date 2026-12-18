@@ -3,6 +3,10 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { AppProviders } from "./providers/AppProviders";
+// Fonts are bundled and served from this origin: no third-party requests, so the CSP stays 'self'.
+import "@fontsource-variable/schibsted-grotesk";
+import "@fontsource/jetbrains-mono/400.css";
+import "@fontsource/jetbrains-mono/500.css";
 import "./index.css";
 
 const root = createRoot(document.getElementById("root")!);

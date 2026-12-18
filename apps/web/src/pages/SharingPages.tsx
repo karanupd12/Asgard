@@ -1,6 +1,7 @@
-import type { Address } from "@asgard/shared";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { ArrowLeft, KeyRound, UserPlus, Users } from "lucide-react";
+import type { Address, KeyRecord } from "@asgard/shared";
+import { selfKeys, verifyKeyRecord } from "@asgard/shared/crypto";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { ArrowLeft, Fingerprint, KeyRound, ShieldAlert, UserPlus, Users } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link, useParams } from "react-router-dom";
 import { toast } from "sonner";
@@ -10,7 +11,10 @@ import { Gallery } from "@/components/Gallery";
 import { Avatar } from "@/components/wallet";
 import { Badge, Button, EmptyState, Input, Panel, Skeleton } from "@/components/ui";
 import { useSharedWithMe, useViewers } from "@/hooks/useData";
-import { useKeySync } from "@/hooks/useKeySync";
+import { useKeySync, type SyncResult } from "@/hooks/useKeySync";
+import { api } from "@/lib/api";
+import { pinnedFingerprint, trustKey } from "@/lib/keypin";
+import { useVault } from "@/providers/VaultProvider";
 import { useVaultContract } from "@/hooks/useVaultContract";
 import { errorMessage, shortAddr, timeAgo } from "@/lib/utils";
 
@@ -21,6 +25,12 @@ export function SharingPage() {
   const qc = useQueryClient();
   const { address } = useAccount();
   const [input, setInput] = useState("");
+  const { keys } = useVault();
+
+  const warnHeld = (r: SyncResult) => {
+    for (const a of r.changed) toast.warning(`${shortAddr(a)}'s keys changed. Check their fingerprint below before sharing new photos with them.`);
+    for (const a of r.invalid) toast.error(`${shortAddr(a)}'s published keys failed signature checks, so nothing was shared with them.`);
+  };
 
   // The indexer mirrors grants a moment after the tx is mined: refresh a few times.
   const refreshSoon = () => {
@@ -31,9 +41,11 @@ export function SharingPage() {
     mutationFn: async (viewer: Address) => {
       await contract.grantAccess(viewer);
       await new Promise((r) => setTimeout(r, 2500));
-      return syncKeys().catch(() => 0);
+      return syncKeys().catch(() => ({ wrapped: 0, changed: [], invalid: [] }) as SyncResult);
     },
-    onSuccess: (n, viewer) => {
+    onSuccess: (r, viewer) => {
+      const n = r.wrapped;
+      warnHeld(r);
       toast.success(n ? `Shared with ${shortAddr(viewer)}, including ${n} encrypted ${n === 1 ? "photo" : "photos"}` : `Shared with ${shortAddr(viewer)}`);
       setInput("");
       refreshSoon();
@@ -52,13 +64,19 @@ export function SharingPage() {
 
   const sync = useMutation({
     mutationFn: syncKeys,
-    onSuccess: (n) => toast.success(n ? `Shared keys for ${n} ${n === 1 ? "photo" : "photos"}` : "Everyone already has the keys they need"),
+    onSuccess: (r) => {
+      warnHeld(r);
+      const n = r.wrapped;
+      toast.success(n ? `Shared keys for ${n} ${n === 1 ? "photo" : "photos"}` : "Everyone already has the keys they need");
+    },
     onError: (e) => toast.error(errorMessage(e)),
   });
 
-  const needsSync = viewers.data?.viewers.some((v) => v.hasPublicKey);
+  // Catch up quietly once the vault is unlocked (never pop unlock dialogs on page load).
+  const needsSync = !!keys && viewers.data?.viewers.some((v) => v.hasPublicKey);
   useEffect(() => {
-    if (needsSync) syncKeys().catch(() => {});
+    if (needsSync) syncKeys().then(warnHeld, () => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [needsSync, syncKeys]);
 
   const self = input.toLowerCase() === address?.toLowerCase();
@@ -94,12 +112,18 @@ export function SharingPage() {
         </form>
       </Panel>
 
+      <MyVaultKeys />
+
       <div className="mb-3 mt-10 flex items-center justify-between">
         <h2 className="text-lg font-semibold">People with access</h2>
         <Button variant="ghost" size="sm" loading={sync.isPending} onClick={() => sync.mutate()}>
           <KeyRound className="h-4 w-4" /> Share pending keys
         </Button>
       </div>
+      <p className="mb-4 max-w-2xl text-sm leading-relaxed text-muted">
+        Stop sharing blocks access to new photos and deletes the keys Asgard stored for that wallet. It can't
+        take back photos they already opened, which they may have saved.
+      </p>
       {viewers.isLoading ? (
         <Skeleton className="h-20 rounded-xl" />
       ) : viewers.data?.viewers.length ? (
@@ -112,9 +136,9 @@ export function SharingPage() {
                 <p className="mt-0.5 text-sm text-muted">Added {timeAgo(v.grantedAt)}</p>
               </div>
               {v.hasPublicKey ? (
-                <Badge tone="success">Can view encrypted photos</Badge>
+                <ViewerKey address={v.address} onTrusted={() => sync.mutate()} />
               ) : (
-                <Badge tone="warn">Needs to sign in to Asgard once</Badge>
+                <Badge tone="warn">Needs to set up their vault in Asgard</Badge>
               )}
               <Button
                 variant="danger"
@@ -129,6 +153,69 @@ export function SharingPage() {
         </Panel>
       ) : (
         <EmptyState icon={<Users className="h-8 w-8" />} title="You haven't shared your vault" body="Add a wallet address above to let someone view your photos." />
+      )}
+    </div>
+  );
+}
+
+/** Your own key fingerprint (for viewers to compare) and adding a passkey on this device. */
+function MyVaultKeys() {
+  const { keys, addPasskey } = useVault();
+  const { address } = useAccount();
+  const add = useMutation({
+    mutationFn: addPasskey,
+    onSuccess: () => toast.success("Passkey added. You can unlock your vault with it on this device."),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (!keys || !address) return null;
+  return (
+    <Panel className="mt-6 flex flex-col gap-3 p-5 sm:flex-row sm:items-center">
+      <Fingerprint className="hidden h-5 w-5 shrink-0 text-accent sm:block" />
+      <div className="min-w-0 flex-1">
+        <p className="text-sm font-medium">Your vault keys</p>
+        <p className="mt-0.5 font-mono text-xs text-muted" title="Your key fingerprint. People you share with see the same value next to your name.">
+          {selfKeys(address, keys).fingerprint}
+        </p>
+      </div>
+      <Button variant="ghost" size="sm" loading={add.isPending} onClick={() => add.mutate()}>
+        Add a passkey on this device
+      </Button>
+    </Panel>
+  );
+}
+
+/**
+ * A viewer's key status: verified against their wallet signature and this browser's pin.
+ * The fingerprint can be compared out of band (they see theirs under "Your vault keys").
+ */
+function ViewerKey({ address, onTrusted }: { address: Address; onTrusted: () => void }) {
+  const rec = useQuery({ queryKey: ["keys", address], queryFn: () => api.get<KeyRecord>(`/keys/${address}`), staleTime: 60_000 });
+  const [, force] = useState(0);
+  if (!rec.data) return <Skeleton className="h-6 w-40 rounded-full" />;
+  let fp: string;
+  try {
+    fp = verifyKeyRecord(address, rec.data).fingerprint;
+  } catch {
+    return <Badge tone="warn"><ShieldAlert className="mr-1 inline h-3.5 w-3.5" />Keys failed verification</Badge>;
+  }
+  const pinned = pinnedFingerprint(address);
+  const changed = pinned !== null && pinned !== fp;
+  return (
+    <div className="flex flex-col items-end gap-1">
+      {changed ? <Badge tone="warn">Keys changed since you shared</Badge> : <Badge tone="success">Can view encrypted photos</Badge>}
+      <span className="font-mono text-xs text-muted" title="Key fingerprint: compare it with the viewer to be sure">{fp}</span>
+      {changed && (
+        <Button
+          variant="ghost"
+          size="sm"
+          onClick={() => {
+            trustKey(address, fp);
+            force((n) => n + 1);
+            onTrusted();
+          }}
+        >
+          Trust new key
+        </Button>
       )}
     </div>
   );

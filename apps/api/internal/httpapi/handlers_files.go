@@ -18,7 +18,12 @@ import (
 	"asgard/api/internal/storage"
 )
 
-const maxThumbBytes = 2 << 20
+const (
+	maxThumbBytes = 2 << 20
+	// A v2 wrap is "v2." + base64(X-Wing ciphertext 1120 B + iv 12 + AES-GCM(32-byte key) 48), about 1.6 KB.
+	maxWrappedKey = 2048
+	wrapV2Prefix  = "v2."
+)
 
 type uploadMeta struct {
 	Title      string   `json:"title"`
@@ -34,7 +39,15 @@ type uploadMeta struct {
 var (
 	errTooLarge    = errors.New("file too large")
 	errUnsupported = errors.New("unsupported content type (images only)")
+	errNotCipher   = errors.New("encrypted upload does not look like ciphertext")
 )
+
+// looksLikeActiveContent reports whether sniffed bytes could be rendered or run by a browser.
+// Real AES-GCM output is uniformly random and never sniffs as text, markup or PDF.
+func looksLikeActiveContent(sniffed string) bool {
+	return strings.HasPrefix(sniffed, "text/") || strings.Contains(sniffed, "xml") ||
+		strings.Contains(sniffed, "pdf") || strings.Contains(sniffed, "javascript")
+}
 
 // limitReader fails (instead of silently truncating) once more than n bytes are read,
 // which aborts the streaming upload to IPFS mid-flight.
@@ -55,15 +68,19 @@ func (l *limitReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// pin streams one multipart part to IPFS. Plaintext uploads are MIME-sniffed; ciphertext
-// can't be, so for encrypted uploads the declared MIME (validated in meta) is trusted.
+// pin streams one multipart part to IPFS. Plaintext uploads must sniff as an image. Ciphertext
+// can't be sniffed for its real type, but it must not sniff as anything a browser would render
+// (HTML, XML/SVG, PDF): anyone can pin bytes, and the gateway shares the app's origin. This is
+// defense in depth behind the gateway's sandbox headers in apps/web/nginx.conf.
 func (s *Server) pin(ctx context.Context, r io.Reader, name string, max int64, encrypted bool) (string, error) {
 	br := bufio.NewReaderSize(r, 4096)
-	if !encrypted {
-		head, _ := br.Peek(512)
-		if ct := http.DetectContentType(head); !strings.HasPrefix(ct, "image/") {
-			return "", fmt.Errorf("%w: got %q", errUnsupported, ct)
-		}
+	head, _ := br.Peek(512)
+	ct := http.DetectContentType(head)
+	if !encrypted && !strings.HasPrefix(ct, "image/") {
+		return "", fmt.Errorf("%w: got %q", errUnsupported, ct)
+	}
+	if encrypted && looksLikeActiveContent(ct) {
+		return "", fmt.Errorf("%w: sniffed %q", errNotCipher, ct)
 	}
 	lr := &limitReader{r: br, n: max}
 	cid, err := s.storage.Add(ctx, name, lr)
@@ -80,6 +97,16 @@ func (s *Server) pin(ctx context.Context, r io.Reader, name string, max int64, e
 // Responds with the CID and its on-chain encoding; the client then signs addFiles().
 func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 	owner := auth.Address(r.Context())
+	// Uploads that never get registered on-chain still cost IPFS storage. Cap them per wallet;
+	// the indexer's janitor unpins and deletes stale ones (PENDING_TTL_MIN).
+	if n, err := s.store.PendingCount(r.Context(), owner); err != nil {
+		s.writeRepoError(w, r, err)
+		return
+	} else if n >= s.cfg.MaxPendingPerOwner {
+		writeError(w, http.StatusTooManyRequests,
+			fmt.Sprintf("%d uploads are waiting for their on-chain transaction; register them before uploading more", n))
+		return
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUploadBytes+maxThumbBytes+(1<<20))
 	mr, err := r.MultipartReader()
 	if err != nil {
@@ -122,7 +149,7 @@ func (s *Server) upload(w http.ResponseWriter, r *http.Request) {
 				max = maxThumbBytes
 			}
 			c, err := s.pin(r.Context(), part, part.FormName(), max, meta.Encrypted)
-			if errors.Is(err, errUnsupported) {
+			if errors.Is(err, errUnsupported) || errors.Is(err, errNotCipher) {
 				writeError(w, http.StatusUnsupportedMediaType, err.Error())
 				return
 			}
@@ -176,8 +203,8 @@ func validateMeta(m *uploadMeta) string {
 		return "encrypted uploads require wrappedKey"
 	case !m.Encrypted && m.WrappedKey != nil:
 		return "wrappedKey only allowed for encrypted uploads"
-	case m.WrappedKey != nil && len(*m.WrappedKey) > 512:
-		return "wrappedKey too long"
+	case m.WrappedKey != nil && (len(*m.WrappedKey) > maxWrappedKey || !strings.HasPrefix(*m.WrappedKey, wrapV2Prefix)):
+		return "wrappedKey must be a v2 (post-quantum) wrap of at most 2 KB"
 	}
 	return ""
 }
@@ -221,13 +248,13 @@ func (s *Server) listFiles(w http.ResponseWriter, r *http.Request) {
 		s.writeRepoError(w, r, err)
 		return
 	}
-	ownerKey, _ := s.store.PublicKey(r.Context(), owner)
-	resp := map[string]any{"files": files, "nextCursor": nil, "ownerPublicKey": nil}
+	// The owner's keys, so viewers can unwrap. Clients verify the binding before trusting them.
+	resp := map[string]any{"files": files, "nextCursor": nil, "ownerKeys": nil}
 	if next > 0 {
 		resp["nextCursor"] = next
 	}
-	if ownerKey != "" {
-		resp["ownerPublicKey"] = ownerKey
+	if rec, err := s.store.KeyRecord(r.Context(), owner); err == nil {
+		resp["ownerKeys"] = rec
 	}
 	writeJSON(w, r, http.StatusOK, resp)
 }

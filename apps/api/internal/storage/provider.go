@@ -8,6 +8,8 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/url"
+	"strings"
 	"time"
 )
 
@@ -16,6 +18,7 @@ import (
 type Provider interface {
 	Name() string
 	Add(ctx context.Context, filename string, r io.Reader) (cid string, err error)
+	Unpin(ctx context.Context, cid string) error
 }
 
 var httpClient = &http.Client{Timeout: 5 * time.Minute}
@@ -100,4 +103,51 @@ func (p *Pinata) Add(ctx context.Context, filename string, r io.Reader) (string,
 		return "", err
 	}
 	return out.IpfsHash, nil
+}
+
+// ---------------------------------------------------------------- unpinning
+
+// Unpin releases a CID this node pinned. Used by the indexer's janitor for uploads that were
+// never registered on-chain. "Not pinned" counts as success, so retries are idempotent.
+func (k *Kubo) Unpin(ctx context.Context, cid string) error {
+	return doUnpin(ctx, http.MethodPost, k.apiURL+"/api/v0/pin/rm?arg="+url.QueryEscape(cid), nil,
+		func(status int, body string) bool { return strings.Contains(body, "not pinned") })
+}
+
+func (p *Pinata) Unpin(ctx context.Context, cid string) error {
+	return doUnpin(ctx, http.MethodDelete, "https://api.pinata.cloud/pinning/unpin/"+url.PathEscape(cid),
+		map[string]string{"Authorization": "Bearer " + p.jwt},
+		func(status int, body string) bool { return status == http.StatusNotFound })
+}
+
+func doUnpin(ctx context.Context, method, u string, headers map[string]string,
+	alreadyGone func(status int, body string) bool) error {
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	if err != nil {
+		return err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 300 {
+		return nil
+	}
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+	if alreadyGone(resp.StatusCode, string(body)) {
+		return nil
+	}
+	return fmt.Errorf("unpin %s: %s: %s", u, resp.Status, body)
+}
+
+// New picks the provider named by STORAGE_PROVIDER ("kubo" or "pinata").
+func New(name, kuboAPIURL, pinataJWT string) Provider {
+	if name == "pinata" {
+		return NewPinata(pinataJWT)
+	}
+	return NewKubo(kuboAPIURL)
 }

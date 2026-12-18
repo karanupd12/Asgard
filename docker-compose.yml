@@ -88,7 +88,9 @@ services:
 
   web:
     build: { context: ., dockerfile: apps/web/Dockerfile }
-    ports: ["${WEB_PORT:-3000}:80"]
+    # Loopback only: the local stack proxies Anvil (unlocked accounts, anvil_* cheat RPCs) at /rpc.
+    # Never publish it on a network interface. See SECURITY.md.
+    ports: ["127.0.0.1:${WEB_PORT:-3000}:80"]
     depends_on:
       api: { condition: service_healthy }
     restart: unless-stopped

@@ -1,9 +1,9 @@
-import type { VaultFile } from "@asgard/shared";
+import type { VaultFile, KeyRecord } from "@asgard/shared";
 import { Check, KeyRound } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useFiles, type FileFilter } from "@/hooks/useData";
 import { cn } from "@/lib/utils";
-import { useVault } from "@/providers/VaultProvider";
+import { useVault, VaultCancelledError } from "@/providers/VaultProvider";
 import { Lightbox } from "./Lightbox";
 import { SecureImage } from "./SecureImage";
 import { Button, Skeleton } from "./ui";
@@ -69,7 +69,7 @@ export function Gallery({
 }) {
   const q = useFiles(filter);
   const files = useMemo(() => q.data?.pages.flatMap((p) => p.files) ?? [], [q.data]);
-  const ownerPublicKey = q.data?.pages[0]?.ownerPublicKey ?? null;
+  const ownerKeys = q.data?.pages[0]?.ownerKeys ?? null;
   const [open, setOpen] = useState<number | null>(null);
   const [ref, width] = useWidth<HTMLDivElement>();
   const sentinel = useRef<HTMLDivElement>(null);
@@ -131,7 +131,7 @@ export function Gallery({
                       <Tile
                         key={p.file.id}
                         file={p.file}
-                        ownerPublicKey={ownerPublicKey}
+                        ownerKeys={ownerKeys}
                         style={!row.last && i === row.items.length - 1 ? { flex: 1, minWidth: 0 } : { width: Math.floor(p.w), flexShrink: 0 }}
                         selecting={selecting}
                         selected={selected?.has(p.file.id) ?? false}
@@ -149,7 +149,7 @@ export function Gallery({
         </>
       )}
       {open !== null && files[open] && (
-        <Lightbox files={files} index={open} ownerPublicKey={ownerPublicKey} readOnly={readOnly} onIndex={setOpen} onClose={() => setOpen(null)} />
+        <Lightbox files={files} index={open} ownerKeys={ownerKeys} readOnly={readOnly} onIndex={setOpen} onClose={() => setOpen(null)} />
       )}
     </div>
   );
@@ -165,17 +165,20 @@ function VaultLockBar({ count }: { count: number }) {
       <KeyRound className="hidden h-5 w-5 shrink-0 text-accent sm:block" />
       <p className="flex-1 text-[15px]">
         <span className="font-semibold">{count} {count === 1 ? "photo is" : "photos are"} sealed.</span>{" "}
-        <span className="text-muted">Sign once with your wallet to unlock them in this tab. It's free and sends no transaction.</span>
+        <span className="text-muted">Unlock with your passkey or recovery code to view them in this tab.</span>
         {err && <span className="mt-1 block text-sm text-danger">{err}</span>}
       </p>
       <Button
         loading={unlocking}
         onClick={() => {
           setErr(null);
-          unlock().catch((e) => setErr(e?.shortMessage ?? "Signature was rejected. Try again when you're ready."));
+          unlock().catch((e) => {
+            if (e instanceof VaultCancelledError) return;
+            setErr(e?.shortMessage ?? e?.message ?? "Couldn't unlock the vault. Try again when you're ready.");
+          });
         }}
       >
-        {unlocking ? "Check your wallet" : "Unlock vault"}
+        {unlocking ? "Unlocking…" : "Unlock vault"}
       </Button>
     </div>
   );
@@ -183,7 +186,7 @@ function VaultLockBar({ count }: { count: number }) {
 
 function Tile({
   file,
-  ownerPublicKey,
+  ownerKeys,
   style,
   selecting,
   selected,
@@ -191,7 +194,7 @@ function Tile({
   onToggle,
 }: {
   file: VaultFile;
-  ownerPublicKey: string | null;
+  ownerKeys: KeyRecord | null;
   style: React.CSSProperties;
   selecting: boolean;
   selected: boolean;
@@ -209,7 +212,7 @@ function Tile({
       style={style}
       className="group relative cursor-pointer overflow-hidden rounded-[var(--radius-photo)] bg-surface-2"
     >
-      <SecureImage file={file} ownerPublicKey={ownerPublicKey} className={cn("transition-transform duration-200", selected && "scale-[0.92]")} />
+      <SecureImage file={file} ownerKeys={ownerKeys} className={cn("transition-transform duration-200", selected && "scale-[0.92]")} />
       <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/60 to-transparent px-3 pb-2 pt-10 opacity-0 transition-opacity group-hover:opacity-100 group-focus-visible:opacity-100">
         <p className="truncate text-sm font-medium text-white">{file.title || "Untitled"}</p>
       </div>

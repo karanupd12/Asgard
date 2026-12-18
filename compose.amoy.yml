@@ -1,5 +1,5 @@
 # Polygon Amoy + Pinata override.
-#   1. cp .env.example .env  and fill CONTRACT_ADDRESS, START_BLOCK, PINATA_JWT, JWT_SECRET
+#   1. cp .env.example .env  and fill CONTRACT_ADDRESS, START_BLOCK, PINATA_JWT, JWT_SECRET, SIWE_DOMAIN
 #   2. docker compose -f docker-compose.yml -f compose.amoy.yml up --build api indexer web postgres
 # (deploy the contract first with `pnpm --filter @asgard/contracts deploy:amoy`)
 
@@ -18,6 +18,10 @@ services:
       PINATA_JWT: ${PINATA_JWT:?set PINATA_JWT in .env}
       GATEWAY_URL: ${GATEWAY_URL:-https://gateway.pinata.cloud/ipfs/}
       JWT_SECRET: ${JWT_SECRET:?set JWT_SECRET in .env}
+      # Required off the local chain: SIWE messages must name this host, and the session cookie
+      # is HTTPS-only. Serve the web app over TLS (terminate it in front of nginx).
+      SIWE_DOMAIN: ${SIWE_DOMAIN:?set SIWE_DOMAIN in .env (the host users browse to)}
+      COOKIE_SECURE: "true"
     depends_on: !override
       postgres: { condition: service_healthy }
   indexer:

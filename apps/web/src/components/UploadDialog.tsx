@@ -1,9 +1,10 @@
 import type { UploadResult } from "@asgard/shared";
-import { generateFileKey, toHex, wrapKey } from "@asgard/shared/crypto";
+import { generateFileKey, selfKeys, wrapFileKey } from "@asgard/shared/crypto";
 import { useQueryClient } from "@tanstack/react-query";
 import { Check, ImagePlus, Lock, Unlock, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
+import { useAccount } from "wagmi";
 import { api, uploadMultipart } from "@/lib/api";
 import { explorerTx } from "@/lib/chain";
 import { encryptInWorker } from "@/lib/crypto-pool";
@@ -51,6 +52,7 @@ export function UploadDialog({
 }) {
   const { cfg, chain } = useApp();
   const { unlock } = useVault();
+  const { address } = useAccount();
   const contract = useVaultContract();
   const syncKeys = useKeySync();
   const albums = useAlbums();
@@ -124,7 +126,7 @@ export function UploadDialog({
       ]);
       fileBody = new Blob([ct as BlobPart]);
       thumbBody = new Blob([tct as BlobPart]);
-      wrappedKey = await wrapKey(key, kp.privateKey, toHex(kp.publicKey));
+      wrappedKey = await wrapFileKey(key, kp, selfKeys(address!, kp));
     }
 
     const form = new FormData();

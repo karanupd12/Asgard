@@ -8,10 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/ethereum/go-ethereum/accounts"
 	"github.com/ethereum/go-ethereum/common"
-	"github.com/ethereum/go-ethereum/common/hexutil"
-	"github.com/ethereum/go-ethereum/crypto"
 )
 
 // SIWEMessage holds the fields of an EIP-4361 message that the server checks.
@@ -82,22 +79,7 @@ func ParseSIWE(raw string) (*SIWEMessage, error) {
 // VerifySignature checks an EIP-191 personal_sign signature over the raw message.
 // (EIP-1271 smart-contract wallets are not supported.)
 func VerifySignature(m *SIWEMessage, sigHex string) error {
-	sig, err := hexutil.Decode(sigHex)
-	if err != nil || len(sig) != 65 {
-		return ErrBadSignature
-	}
-	sig = append([]byte(nil), sig...)
-	if sig[64] >= 27 {
-		sig[64] -= 27
-	}
-	pub, err := crypto.SigToPub(accounts.TextHash([]byte(m.Raw)), sig)
-	if err != nil {
-		return ErrBadSignature
-	}
-	if crypto.PubkeyToAddress(*pub) != m.Address {
-		return ErrBadSignature
-	}
-	return nil
+	return VerifyPersonalSign(m.Raw, sigHex, m.Address)
 }
 
 // Validate checks domain, chain and freshness. Nonce single-use is enforced by the caller.

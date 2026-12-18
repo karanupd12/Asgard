@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "e2e": "tsx src/e2e.ts",
+    "security": "tsx src/security.ts",
+    "test:crypto": "tsx --test src/crypto.test.ts",
+    "recovery-codes": "tsx src/recovery-code.ts",
     "seed": "tsx src/seed.ts",
     "latency": "tsx src/upload-latency.ts",
     "cost": "tsx src/cost.ts",

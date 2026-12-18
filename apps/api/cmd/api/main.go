@@ -63,10 +63,7 @@ func run(log *slog.Logger) error {
 	}
 	defer eth.Close()
 
-	var sp storage.Provider = storage.NewKubo(cfg.KuboAPIURL)
-	if cfg.StorageProvider == "pinata" {
-		sp = storage.NewPinata(cfg.PinataJWT)
-	}
+	sp := storage.New(cfg.StorageProvider, cfg.KuboAPIURL, cfg.PinataJWT)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

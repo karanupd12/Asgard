@@ -1,16 +1,38 @@
 // A headless Asgard client: same protocol as the web app (SIWE, client-side encryption,
 // multipart upload, batched addFiles), driven by a private key. Used by e2e, seed and benchmarks.
-import { asgardVaultAbi, type FilePage, type MissingKey, type RuntimeConfig, type UploadResult, type VaultFile } from "@asgard/shared";
 import {
+  asgardVaultAbi,
+  type FilePage,
+  type Keyring,
+  type KeyRecord,
+  type Me,
+  type MissingKey,
+  type RuntimeConfig,
+  type UploadResult,
+  type VaultFile,
+} from "@asgard/shared";
+import {
+  buildKeyBinding,
+  decryptBytes,
   deriveKeyPair,
   encryptBytes,
+  formatRecoveryCode,
   generateFileKey,
+  generateVaultKeys,
   KEY_DERIVATION_MESSAGE,
-  toHex,
-  unwrapKey,
-  wrapKey,
-  type KeyPair,
+  kekFromRecoveryCode,
+  openKeyring,
+  publicBundle,
+  sealKeyring,
+  selfKeys,
+  senderKeys,
+  unwrapFileKey,
+  verifyKeyRecord,
+  wrapFileKey,
+  type VaultKeys,
+  type VerifiedKeys,
 } from "@asgard/shared/crypto";
+import { sha256 } from "@noble/hashes/sha256";
 import {
   createPublicClient,
   createWalletClient,
@@ -72,10 +94,11 @@ export class Client {
   readonly pub;
   readonly wallet;
   cookie = "";
-  keys: KeyPair | null = null;
+  keys: VaultKeys | null = null;
+  private verified = new Map<string, VerifiedKeys>();
 
   constructor(
-    pk: Hex,
+    readonly pk: Hex,
     readonly cfg: RuntimeConfig,
   ) {
     this.account = privateKeyToAccount(pk);
@@ -127,13 +150,58 @@ export class Client {
     await this.req("POST", "/auth/verify", { message, signature });
   }
 
-  /** Derive the vault keypair (same deterministic signature as the browser) and publish the pubkey. */
-  async unlock(): Promise<KeyPair> {
+  /**
+   * Bench-only recovery code, derived from the (public) dev private key so seeded vaults reopen
+   * across runs. Real users get a random code (newRecoveryCode) and passkeys; see VaultProvider.
+   */
+  get recoveryCode(): string {
+    return formatRecoveryCode(sha256(new TextEncoder().encode("asgard-bench-recovery|" + this.pk)).slice(0, 20));
+  }
+
+  /**
+   * Open this wallet's v2 vault keyring with its recovery code, or set one up: generate keys
+   * (keeping the v1 key if the wallet had one, for old wraps), seal and store the keyring,
+   * then publish the public bundle with a wallet-signed binding. Same protocol as the web app.
+   */
+  async unlock(): Promise<VaultKeys> {
     if (this.keys) return this.keys;
-    const sig = await this.account.signMessage({ message: KEY_DERIVATION_MESSAGE });
-    this.keys = deriveKeyPair(sig);
-    await this.req("PUT", "/me/key", { publicKey: toHex(this.keys.publicKey) });
-    return this.keys;
+    const me = await this.req<Me>("GET", "/me");
+    const { keyrings } = await this.req<{ keyrings: Keyring[] }>("GET", "/me/keyrings");
+    const recovery = keyrings.find((k) => k.kind === "recovery");
+    let keys: VaultKeys;
+    if (recovery) {
+      try {
+        keys = await openKeyring(recovery.sealed, kekFromRecoveryCode(this.recoveryCode), this.address);
+      } catch {
+        throw new Error(
+          `${this.address}'s vault was set up in the browser with its own recovery code, so the bench can't open it. ` +
+            "Use another dev account, or reset local state with `docker compose down -v`.",
+        );
+      }
+    } else {
+      const legacy = me.publicKey ? deriveKeyPair(await this.account.signMessage({ message: KEY_DERIVATION_MESSAGE })) : null;
+      keys = generateVaultKeys(legacy);
+      // Store the sealed keyring before publishing, so published keys are never unrecoverable.
+      await this.req("PUT", "/me/keyrings", { kind: "recovery", sealed: await sealKeyring(keys, kekFromRecoveryCode(this.recoveryCode), this.address) });
+    }
+    if (!me.hasVaultKeys || !recovery) await this.publishKeys(keys);
+    this.keys = keys;
+    return keys;
+  }
+
+  async publishKeys(keys: VaultKeys) {
+    const binding = buildKeyBinding(this.address, keys);
+    await this.req("PUT", "/me/keys", { bundle: publicBundle(keys), binding, signature: await this.account.signMessage({ message: binding }) });
+  }
+
+  /** A user's published keys, verified against their wallet signature (throws if tampered). */
+  async keysOf(address: string): Promise<VerifiedKeys> {
+    const a = address.toLowerCase();
+    const cached = this.verified.get(a);
+    if (cached) return cached;
+    const v = verifyKeyRecord(a, await this.req<KeyRecord>("GET", `/keys/${a}`));
+    this.verified.set(a, v);
+    return v;
   }
 
   async upload(opts: {
@@ -151,11 +219,11 @@ export class Client {
     let thumb = opts.thumb;
     let wrappedKey: string | undefined;
     if (opts.encrypt) {
-      const kp = await this.unlock();
+      const keys = await this.unlock();
       const key = generateFileKey();
       body = await encryptBytes(key, opts.bytes);
       if (thumb) thumb = await encryptBytes(key, thumb);
-      wrappedKey = await wrapKey(key, kp.privateKey, toHex(kp.publicKey));
+      wrappedKey = await wrapFileKey(key, keys, selfKeys(this.address, keys));
     }
     const t1 = performance.now();
 
@@ -242,34 +310,36 @@ export class Client {
     return this.req<FilePage>("GET", `/files${q ? `?${q}` : ""}`);
   }
 
-  /** Same algorithm as the web app's useKeySync. */
+  /** Same algorithm as the web app's useKeySync: (re)wrap keys the API reports missing or v1. */
   async syncKeys(): Promise<number> {
     const { missing } = await this.req<{ missing: MissingKey[] }>("GET", "/keys/missing");
     if (!missing.length) return 0;
-    const kp = await this.unlock();
-    const myPub = toHex(kp.publicKey);
-    const keys = [];
+    const keys = await this.unlock();
+    const me = selfKeys(this.address, keys);
+    const out = [];
     for (const m of missing) {
-      const [{ publicKey }, file] = await Promise.all([
-        this.req<{ publicKey: string }>("GET", `/keys/${m.recipient}`),
-        this.req<VaultFile>("GET", `/files/${m.fileId}`),
-      ]);
-      const fk = await unwrapKey(file.wrappedKey!, kp.privateKey, myPub);
-      keys.push({ fileId: m.fileId, recipient: m.recipient, wrappedKey: await wrapKey(fk, kp.privateKey, publicKey) });
+      // One unreadable file (corrupt or foreign key) must not block sharing the rest.
+      try {
+        const recipient = m.recipient.toLowerCase() === this.lower ? me : await this.keysOf(m.recipient);
+        const file = await this.req<VaultFile>("GET", `/files/${m.fileId}`);
+        const fk = await unwrapFileKey(file.wrappedKey!, keys, me);
+        out.push({ fileId: m.fileId, recipient: m.recipient, wrappedKey: await wrapFileKey(fk, keys, recipient) });
+      } catch (e) {
+        console.warn(`      syncKeys: skipped file ${m.fileId} -> ${m.recipient}: ${(e as Error).message}`);
+      }
     }
-    await this.req("POST", "/keys/wrapped", { keys });
-    return keys.length;
+    if (out.length) await this.req("POST", "/keys/wrapped", { keys: out });
+    return out.length;
   }
 
   /** Download a file from the gateway and decrypt it as this user. */
-  async download(file: VaultFile, ownerPublicKey: string | null): Promise<Uint8Array> {
+  async download(file: VaultFile, ownerKeys: KeyRecord | null): Promise<Uint8Array> {
     const res = await fetch(new URL(this.cfg.gatewayUrl + file.cid, BASE));
     if (!res.ok) throw new Error(`gateway ${res.status}`);
     const data = new Uint8Array(await res.arrayBuffer());
     if (!file.encrypted) return data;
-    const kp = await this.unlock();
-    const fk = await unwrapKey(file.wrappedKey!, kp.privateKey, ownerPublicKey ?? toHex(kp.publicKey));
-    const { decryptBytes } = await import("@asgard/shared/crypto");
+    const keys = await this.unlock();
+    const fk = await unwrapFileKey(file.wrappedKey!, keys, senderKeys(file.owner, ownerKeys, this.address, keys));
     return new Uint8Array(await decryptBytes(fk, data));
   }
 }

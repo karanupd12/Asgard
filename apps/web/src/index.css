@@ -7,7 +7,7 @@
  * Light (ice) is the base; `.dark` (polar night) overrides the same tokens.
  */
 @theme {
-  --font-sans: "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Schibsted Grotesk Variable", "Schibsted Grotesk", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
 
   --color-bg: #eef2f3;        /* ice */

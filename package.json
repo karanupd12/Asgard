@@ -12,6 +12,7 @@
     "build": "pnpm --filter @asgard/web build",
     "test": "pnpm --filter @asgard/contracts test",
     "e2e": "pnpm --filter @asgard/bench e2e",
+    "security": "pnpm --filter @asgard/bench security",
     "seed": "pnpm --filter @asgard/bench seed",
     "bench": "pnpm --filter @asgard/contracts gas && pnpm --filter @asgard/bench cost && pnpm --filter @asgard/bench latency && pnpm --filter @asgard/bench load && pnpm --filter @asgard/bench lighthouse && pnpm --filter @asgard/bench report",
     "screenshots": "pnpm --filter @asgard/bench screenshots",

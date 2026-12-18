@@ -1,4 +1,4 @@
-import type { VaultFile } from "@asgard/shared";
+import type { VaultFile, KeyRecord } from "@asgard/shared";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Copy, ExternalLink, Lock, Trash2, X } from "lucide-react";
 import { useEffect, useState } from "react";
@@ -15,14 +15,14 @@ import { Badge, Button, Input } from "./ui";
 export function Lightbox({
   files,
   index,
-  ownerPublicKey,
+  ownerKeys,
   readOnly,
   onIndex,
   onClose,
 }: {
   files: VaultFile[];
   index: number;
-  ownerPublicKey: string | null;
+  ownerKeys: KeyRecord | null;
   readOnly: boolean;
   onIndex: (i: number) => void;
   onClose: () => void;
@@ -91,7 +91,7 @@ export function Lightbox({
           <SecureImage
             key={file.id}
             file={file}
-            ownerPublicKey={ownerPublicKey}
+            ownerKeys={ownerKeys}
             variant="full"
             className="h-full w-full"
             imgClassName="h-full w-full object-contain"

@@ -1,4 +1,4 @@
-import type { VaultFile } from "@asgard/shared";
+import type { KeyRecord, VaultFile } from "@asgard/shared";
 import { ImageOff, Lock } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { decryptedUrl } from "@/lib/crypto-pool";
@@ -28,13 +28,13 @@ function useInView<T extends Element>(rootMargin = "600px") {
  */
 export function SecureImage({
   file,
-  ownerPublicKey,
+  ownerKeys,
   variant = "thumb",
   className,
   imgClassName,
 }: {
   file: VaultFile;
-  ownerPublicKey: string | null;
+  ownerKeys: KeyRecord | null;
   variant?: "thumb" | "full";
   className?: string;
   imgClassName?: string;
@@ -59,14 +59,14 @@ export function SecureImage({
     }
     if (!keys) return;
     let cancelled = false;
-    fileKey(file, ownerPublicKey)
+    fileKey(file, ownerKeys)
       .then((k) => decryptedUrl(cid, gatewayUrl(cid), k, mime))
       .then((u) => !cancelled && setSrc(u))
       .catch((e) => !cancelled && setError(String(e.message ?? e)));
     return () => {
       cancelled = true;
     };
-  }, [inView, keys, cid, file, ownerPublicKey, fileKey, gatewayUrl, mime]);
+  }, [inView, keys, cid, file, ownerKeys, fileKey, gatewayUrl, mime]);
 
   const showFrost = file.encrypted && !loaded && !error;
 
@@ -86,7 +86,13 @@ export function SecureImage({
       {error && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-1.5 bg-surface-2 p-3 text-center text-muted">
           <ImageOff className="h-5 w-5" />
-          <span className="text-xs">{error.includes("no key") ? "Owner hasn't shared the key yet" : "Couldn't load this photo"}</span>
+          <span className="text-xs" title={error}>
+            {error.includes("no key")
+              ? "Owner hasn't shared the key yet"
+              : error.includes("failed verification")
+                ? "Owner's keys failed verification. Not decrypted."
+                : "Couldn't load this photo"}
+          </span>
         </div>
       )}
       {src && !error && (

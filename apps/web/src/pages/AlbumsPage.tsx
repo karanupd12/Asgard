@@ -43,7 +43,7 @@ export function AlbumsPage() {
                 {a.fileCount > 1 && <div className="absolute inset-x-2 top-1 bottom-1.5 rounded-[var(--radius-photo)] bg-border" />}
                 <div className="relative h-full overflow-hidden rounded-[var(--radius-photo)] bg-surface-2 transition-transform duration-200 group-hover:-translate-y-1">
                   {a.cover ? (
-                    <SecureImage file={a.cover} ownerPublicKey={null} />
+                    <SecureImage file={a.cover} ownerKeys={null} />
                   ) : (
                     <div className="flex h-full items-center justify-center text-muted">
                       <FolderOpen className="h-8 w-8" />

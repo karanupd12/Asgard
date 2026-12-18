@@ -3,17 +3,12 @@ package httpapi
 import (
 	"crypto/rand"
 	"encoding/hex"
-	"errors"
 	"net/http"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/go-chi/chi/v5"
-
 	"asgard/api/internal/auth"
-	"asgard/api/internal/repo"
 )
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {
@@ -120,60 +115,6 @@ func (s *Server) logout(w http.ResponseWriter, r *http.Request) {
 	http.SetCookie(w, &http.Cookie{Name: auth.CookieName, Value: "", Path: "/", MaxAge: -1,
 		HttpOnly: true, Secure: s.cfg.CookieSecure, SameSite: http.SameSiteLaxMode})
 	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) me(w http.ResponseWriter, r *http.Request) {
-	me := auth.Address(r.Context())
-	pk, err := s.store.PublicKey(r.Context(), me)
-	if err != nil && !errors.Is(err, repo.ErrNotFound) {
-		s.writeRepoError(w, r, err)
-		return
-	}
-	usage, err := s.store.Usage(r.Context(), me)
-	if err != nil {
-		s.writeRepoError(w, r, err)
-		return
-	}
-	var pkp *string
-	if pk != "" {
-		pkp = &pk
-	}
-	writeJSON(w, r, http.StatusOK, map[string]any{"address": me, "publicKey": pkp, "usage": usage})
-}
-
-var pubKeyRe = regexp.MustCompile(`^0x[0-9a-f]{64}$`)
-
-func (s *Server) putKey(w http.ResponseWriter, r *http.Request) {
-	var req struct {
-		PublicKey string `json:"publicKey"`
-	}
-	if !decodeJSON(w, r, &req) {
-		return
-	}
-	pk := strings.ToLower(req.PublicKey)
-	if !pubKeyRe.MatchString(pk) {
-		writeError(w, http.StatusBadRequest, "publicKey must be 32-byte hex (0x...)")
-		return
-	}
-	if err := s.store.SetPublicKey(r.Context(), auth.Address(r.Context()), pk); err != nil {
-		s.writeRepoError(w, r, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
-}
-
-func (s *Server) getKey(w http.ResponseWriter, r *http.Request) {
-	addr, ok := normAddress(chi.URLParam(r, "address"))
-	if !ok {
-		writeError(w, http.StatusBadRequest, "invalid address")
-		return
-	}
-	pk, err := s.store.PublicKey(r.Context(), addr)
-	if err != nil {
-		s.writeRepoError(w, r, err)
-		return
-	}
-	writeJSON(w, r, http.StatusOK, map[string]string{"address": addr, "publicKey": pk})
 }
 
 func (s *Server) gasEstimate(w http.ResponseWriter, r *http.Request) {

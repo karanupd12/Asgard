@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/ethclient"
@@ -14,6 +15,7 @@ import (
 	"asgard/api/internal/db"
 	"asgard/api/internal/indexer"
 	"asgard/api/internal/repo"
+	"asgard/api/internal/storage"
 )
 
 func main() {
@@ -47,12 +49,22 @@ func run(log *slog.Logger) error {
 	}
 	defer eth.Close()
 
+	store := repo.New(pool)
+	jan := &indexer.Janitor{
+		Store:    store,
+		Storage:  storage.New(cfg.StorageProvider, cfg.KuboAPIURL, cfg.PinataJWT),
+		TTL:      cfg.PendingTTL,
+		Interval: 10 * time.Minute,
+		Log:      log.With("component", "janitor"),
+	}
+	go jan.Run(ctx)
+
 	ix := indexer.New(indexer.Config{
 		Contract:      common.HexToAddress(cfg.ContractAddress),
 		StartBlock:    cfg.StartBlock,
 		Confirmations: cfg.Confirmations,
 		Batch:         cfg.IndexerBatch,
 		Interval:      cfg.IndexerInterval,
-	}, eth, repo.New(pool), log)
+	}, eth, store, log)
 	return ix.Run(ctx)
 }

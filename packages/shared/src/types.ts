@@ -1,4 +1,6 @@
 // JSON shapes returned by the Go API (apps/api/internal/repo, httpapi).
+import type { KeyRecord } from "./crypto";
+export type { KeyRecord, PublicBundle } from "./crypto";
 
 export type Address = `0x${string}`;
 
@@ -34,7 +36,8 @@ export interface VaultFile {
 export interface FilePage {
   files: VaultFile[];
   nextCursor: number | null;
-  ownerPublicKey: string | null;
+  /** The owner's published keys. Verify with verifyKeyRecord before trusting them. */
+  ownerKeys: KeyRecord | null;
 }
 
 export interface UploadResult {
@@ -52,8 +55,20 @@ export interface Usage {
 
 export interface Me {
   address: Address;
+  /** Legacy v1 public key, if this wallet used Asgard before vault keys v2. */
   publicKey: string | null;
+  /** True once the wallet has set up v2 vault keys (passkey / recovery code). */
+  hasVaultKeys: boolean;
   usage: Usage;
+}
+
+/** A vault keyring sealed under a passkey or recovery code. The API can't open it. */
+export interface Keyring {
+  id: number;
+  kind: "passkey" | "recovery";
+  credentialId: string | null;
+  sealed: string;
+  createdAt: string;
 }
 
 export interface Album {

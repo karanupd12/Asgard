@@ -47,24 +47,6 @@ func (s *Store) TouchUser(ctx context.Context, address string) error {
 	return err
 }
 
-func (s *Store) SetPublicKey(ctx context.Context, address, pub string) error {
-	_, err := s.pool.Exec(ctx, `INSERT INTO users(address, public_key) VALUES ($1,$2)
-		ON CONFLICT (address) DO UPDATE SET public_key = EXCLUDED.public_key`, address, pub)
-	return err
-}
-
-func (s *Store) PublicKey(ctx context.Context, address string) (string, error) {
-	var pk *string
-	err := s.pool.QueryRow(ctx, `SELECT public_key FROM users WHERE address=$1`, address).Scan(&pk)
-	if errors.Is(err, pgx.ErrNoRows) || (err == nil && pk == nil) {
-		return "", ErrNotFound
-	}
-	if err != nil {
-		return "", err
-	}
-	return *pk, nil
-}
-
 // ------------------------------------------------------------------ sharing
 
 type Grant struct {
@@ -85,7 +67,7 @@ func (s *Store) HasAccess(ctx context.Context, owner, viewer string) (bool, erro
 
 func (s *Store) Viewers(ctx context.Context, owner string) ([]Grant, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT g.viewer, g.granted_at, u.public_key IS NOT NULL
+		SELECT g.viewer, g.granted_at, u.key_bundle IS NOT NULL
 		FROM access_grants g LEFT JOIN users u ON u.address = g.viewer
 		WHERE g.owner=$1 ORDER BY g.granted_at DESC`, owner)
 	if err != nil {
@@ -149,16 +131,25 @@ func (s *Store) PutWrappedKeys(ctx context.Context, owner string, keys []Wrapped
 	return n, nil
 }
 
-// MissingKeys lists (fileId, recipient) pairs where an encrypted file of `owner` has no wrapped
-// key for a current viewer with a registered public key. The client wraps and uploads them.
+// MissingKeys lists (fileId, recipient) pairs the owner's client must (re)wrap:
+//   - a current viewer with signed v2 keys has no key for an encrypted file, or only a v1 wrap
+//     (re-wrapping upgrades it to the post-quantum v2 format);
+//   - the owner's own copy is still a v1 wrap, once the owner has v2 keys (migration).
 func (s *Store) MissingKeys(ctx context.Context, owner string) ([]WrappedKey, error) {
 	rows, err := s.pool.Query(ctx, `
-		SELECT f.id, g.viewer
+		(SELECT f.id, g.viewer
 		FROM files f
 		JOIN access_grants g ON g.owner = f.owner
-		JOIN users u ON u.address = g.viewer AND u.public_key IS NOT NULL
+		JOIN users u ON u.address = g.viewer AND u.key_bundle IS NOT NULL
+		LEFT JOIN file_keys k ON k.file_id = f.id AND k.recipient = g.viewer
 		WHERE f.owner=$1 AND f.encrypted AND f.status <> 'removed'
-		  AND NOT EXISTS (SELECT 1 FROM file_keys k WHERE k.file_id=f.id AND k.recipient=g.viewer)
+		  AND (k.wrapped_key IS NULL OR k.wrapped_key NOT LIKE 'v2.%'))
+		UNION ALL
+		(SELECT f.id, f.owner
+		FROM files f
+		JOIN users o ON o.address = f.owner AND o.key_bundle IS NOT NULL
+		JOIN file_keys k ON k.file_id = f.id AND k.recipient = f.owner
+		WHERE f.owner=$1 AND f.encrypted AND f.status <> 'removed' AND k.wrapped_key NOT LIKE 'v2.%')
 		LIMIT 500`, owner)
 	if err != nil {
 		return nil, err

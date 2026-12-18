@@ -32,7 +32,16 @@ type Config struct {
 	CookieSecure   bool
 	CORSOrigins    []string
 	MaxUploadBytes int64
+
+	// Abuse limits (scripted or AI-driven automation makes these cheap to hit).
+	RateAuthPerMin     int           // /auth/* requests per client IP per minute
+	RateUploadsPerHour int           // uploads per wallet per hour
+	MaxPendingPerOwner int           // uploaded-but-unregistered files a wallet may hold
+	PendingTTL         time.Duration // pending files older than this are unpinned and deleted
 }
+
+// LocalChainID is Anvil. Only on it are dev conveniences (no SIWE domain, plain-HTTP cookies) allowed.
+const LocalChainID = 31337
 
 // deployment mirrors packages/contracts/deployments/<chainId>.json.
 type deployment struct {
@@ -60,6 +69,11 @@ func Load() (*Config, error) {
 		SIWEDomain:      os.Getenv("SIWE_DOMAIN"),
 		CookieSecure:    os.Getenv("COOKIE_SECURE") == "true",
 		MaxUploadBytes:  int64(envUint("MAX_UPLOAD_MB", 25)) << 20,
+
+		RateAuthPerMin:     int(envUint("RATE_AUTH_PER_MIN", 30)),
+		RateUploadsPerHour: int(envUint("RATE_UPLOADS_PER_HOUR", 300)),
+		MaxPendingPerOwner: int(envUint("MAX_PENDING_PER_OWNER", 100)),
+		PendingTTL:         time.Duration(envUint("PENDING_TTL_MIN", 24*60)) * time.Minute,
 	}
 	if o := os.Getenv("CORS_ORIGINS"); o != "" {
 		c.CORSOrigins = strings.Split(o, ",")
@@ -91,6 +105,16 @@ func Load() (*Config, error) {
 	}
 	if len(c.JWTSecret) < 32 {
 		return nil, fmt.Errorf("JWT_SECRET must be at least 32 characters")
+	}
+	// Off the local chain, a missing SIWE domain lets a phishing site relay a sign-in to this API,
+	// and a non-Secure cookie can leak the session over plain HTTP. Refuse to start instead.
+	if c.ChainID != LocalChainID {
+		if c.SIWEDomain == "" {
+			return nil, fmt.Errorf("SIWE_DOMAIN is required on chain %d (e.g. vault.example.com)", c.ChainID)
+		}
+		if !c.CookieSecure {
+			return nil, fmt.Errorf("COOKIE_SECURE=true is required on chain %d (serve over HTTPS)", c.ChainID)
+		}
 	}
 	if c.StorageProvider == "pinata" && c.PinataJWT == "" {
 		return nil, fmt.Errorf("PINATA_JWT is required when STORAGE_PROVIDER=pinata")

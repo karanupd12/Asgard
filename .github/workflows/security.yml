@@ -1,0 +1,72 @@
+# Automated security scanning. Attackers now point AI agents at public repos to find bugs in
+# minutes; these scanners run the same kind of sweep on every push so we find them first.
+name: security
+
+on:
+  push:
+    branches: [main, v2-modernization]
+  pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # weekly, to catch newly published CVEs in unchanged dependencies
+
+permissions:
+  contents: read
+
+jobs:
+  go:
+    name: Go (govulncheck, gosec, tests)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: apps/api/go.sum
+      - run: go vet ./...
+      - run: go test ./...
+      - run: go install golang.org/x/vuln/cmd/govulncheck@latest && govulncheck ./...
+      - run: go install github.com/securego/gosec/v2/cmd/gosec@latest && gosec -quiet -exclude-generated ./...
+
+  node:
+    name: JS deps (pnpm audit) and typecheck
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm audit --prod --audit-level high
+      - run: pnpm --filter @asgard/web typecheck
+
+  contracts:
+    name: Solidity (Slither, Hardhat tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm test
+      - uses: crytic/slither-action@v0.4.0
+        with:
+          target: packages/contracts
+          slither-args: --filter-paths node_modules --exclude-dependencies
+          fail-on: high
+
+  semgrep:
+    name: Semgrep (OWASP, secrets)
+    runs-on: ubuntu-latest
+    container:
+      image: semgrep/semgrep
+    steps:
+      - uses: actions/checkout@v4
+      - run: semgrep scan --config p/owasp-top-ten --config p/secrets --config p/golang --config p/typescript --error

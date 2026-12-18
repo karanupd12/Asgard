@@ -26,6 +26,10 @@ type Server struct {
 	gas     *gas.Estimator
 	eth     *ethclient.Client
 	log     *slog.Logger
+
+	authLimit   *rateLimiter
+	uploadLimit *rateLimiter
+	keyLimit    *rateLimiter
 }
 
 func New(cfg *config.Config, store *repo.Store, sp storage.Provider, eth *ethclient.Client, log *slog.Logger) *Server {
@@ -37,6 +41,10 @@ func New(cfg *config.Config, store *repo.Store, sp storage.Provider, eth *ethcli
 		gas:     gas.NewEstimator(eth, 15*time.Second),
 		eth:     eth,
 		log:     log,
+
+		authLimit:   newRateLimiter(cfg.RateAuthPerMin, time.Minute),
+		uploadLimit: newRateLimiter(cfg.RateUploadsPerHour, time.Hour),
+		keyLimit:    newRateLimiter(60, time.Minute),
 	}
 }
 
@@ -57,7 +65,7 @@ func (s *Server) Routes() http.Handler {
 
 	r.Route("/api", func(r chi.Router) {
 		// Uploads stream large bodies: no compression, longer deadline.
-		r.With(auth.Require, middleware.Timeout(5*time.Minute)).Post("/uploads", s.upload)
+		r.With(auth.Require, s.uploadLimit.byAddress, middleware.Timeout(5*time.Minute)).Post("/uploads", s.upload)
 
 		r.Group(func(r chi.Router) {
 			r.Use(middleware.Compress(5, "application/json"), middleware.Timeout(30*time.Second))
@@ -66,15 +74,19 @@ func (s *Server) Routes() http.Handler {
 			r.Get("/config", s.getConfig)
 			r.Get("/status", s.status)
 			r.Get("/gas/estimate", s.gasEstimate)
-			r.Post("/auth/nonce", s.nonce)
-			r.Post("/auth/verify", s.verify)
+			r.With(s.authLimit.byIP).Post("/auth/nonce", s.nonce)
+			r.With(s.authLimit.byIP).Post("/auth/verify", s.verify)
 			r.Post("/auth/logout", s.logout)
 			r.Get("/keys/{address}", s.getKey)
 
 			r.Group(func(r chi.Router) {
 				r.Use(auth.Require)
 				r.Get("/me", s.me)
-				r.Put("/me/key", s.putKey)
+				// v2 vault keys: signed public bundle + sealed keyrings (SECURITY.md C2/C3).
+				r.With(s.keyLimit.byAddress).Put("/me/keys", s.putKeys)
+				r.Get("/me/keyrings", s.listKeyrings)
+				r.With(s.keyLimit.byAddress).Put("/me/keyrings", s.putKeyring)
+				r.With(s.keyLimit.byAddress).Delete("/me/keyrings/{id}", s.deleteKeyring)
 
 				r.Get("/files", s.listFiles)
 				r.Get("/files/{id}", s.getFile)
@@ -91,7 +103,7 @@ func (s *Server) Routes() http.Handler {
 				r.Get("/shares", s.viewers)
 				r.Get("/shared-with-me", s.sharedWithMe)
 				r.Get("/keys/missing", s.missingKeys)
-				r.Post("/keys/wrapped", s.putWrappedKeys)
+				r.With(s.keyLimit.byAddress).Post("/keys/wrapped", s.putWrappedKeys)
 			})
 		})
 	})

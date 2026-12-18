@@ -1,6 +1,8 @@
 // End-to-end smoke test against the running stack: auth, encrypted upload, on-chain register,
-// indexing, search, grant -> decrypt as viewer, revoke -> denied, input validation.
+// indexing, search, vault keys v2 (signed bundles, post-quantum wraps), grant -> decrypt as
+// viewer, key-substitution rejected, revoke -> denied, input validation.
 //   pnpm e2e        (requires `docker compose up`)
+import { isV2Wrap, KeyVerificationError, verifyKeyRecord, type KeyRecord } from "@asgard/shared/crypto";
 import { Client, DEV_KEYS, HttpError, loadConfig } from "./client.js";
 
 // 1x1 PNG
@@ -69,10 +71,30 @@ async function main() {
   await step("owner decrypts own file; ciphertext on IPFS differs from plaintext", async () => {
     const page = await owner.list({ tag });
     const enc = page.files.find((f) => f.encrypted)!;
-    const plain = await owner.download(enc, page.ownerPublicKey);
+    assert(isV2Wrap(enc.wrappedKey!), "owner's copy is a v2 (post-quantum) wrap");
+    const plain = await owner.download(enc, page.ownerKeys);
     assert(Buffer.from(plain).equals(Buffer.from(PNG)), "round-trip equals original");
     const raw = new Uint8Array(await (await fetch(new URL(cfg.gatewayUrl + enc.cid, process.env.BASE_URL ?? "http://localhost:3000"))).arrayBuffer());
     assert(!Buffer.from(raw).equals(Buffer.from(PNG)), "gateway serves ciphertext only");
+  });
+
+  await step("vault keys v2: published bundle verifies; server can't publish or downgrade keys", async () => {
+    const rec = await owner.req<KeyRecord>("GET", `/keys/${owner.lower}`);
+    verifyKeyRecord(owner.lower, rec); // throws if the binding doesn't check out
+    // An unsigned / mismatched binding is refused at publish time.
+    const other = await viewer.req<KeyRecord>("GET", `/keys/${owner.lower}`);
+    await expectStatus(viewer.req("PUT", "/me/keys", { bundle: other.bundle, binding: other.binding, signature: other.signature }), 400);
+    // v1 (non-post-quantum) wraps can no longer be stored.
+    await expectStatus(owner.req("POST", "/keys/wrapped", { keys: [{ fileId: ids[0], recipient: owner.lower, wrappedKey: "AAAA" }] }), 400);
+    // A substituted key in the directory is caught client-side before any wrap.
+    const swapped = { ...rec, bundle: { ...rec.bundle!, x25519: "0x" + "11".repeat(32) } };
+    let caught = false;
+    try {
+      verifyKeyRecord(owner.lower, swapped);
+    } catch (e) {
+      caught = e instanceof KeyVerificationError;
+    }
+    assert(caught, "substituted key rejected");
   });
 
   await step("search by title and tag", async () => {
@@ -86,15 +108,15 @@ async function main() {
   });
 
   await step("grant on-chain -> indexer -> keys wrapped -> viewer decrypts", async () => {
-    await viewer.unlock(); // viewer publishes their public key
+    await viewer.unlock(); // viewer sets up v2 keys and publishes a signed bundle
     await owner.grant(viewer.address);
     await owner.until(() => owner.req<{ viewers: { address: string }[] }>("GET", "/shares"), (r) => r.viewers.some((v) => v.address === viewer.lower));
     const n = await owner.syncKeys();
     assert(n >= 1, `wrapped ${n} keys`);
     const page = await viewer.list({ owner: owner.address, tag });
     const enc = page.files.find((f) => f.encrypted)!;
-    assert(enc.wrappedKey, "viewer received a wrapped key");
-    const plain = await viewer.download(enc, page.ownerPublicKey);
+    assert(enc.wrappedKey && isV2Wrap(enc.wrappedKey), "viewer received a v2 wrapped key");
+    const plain = await viewer.download(enc, page.ownerKeys);
     assert(Buffer.from(plain).equals(Buffer.from(PNG)), "viewer decrypts original");
   });
 

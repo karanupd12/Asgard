@@ -2,6 +2,7 @@ package httpapi
 
 import (
 	"net/http"
+	"strings"
 
 	"asgard/api/internal/auth"
 	"asgard/api/internal/repo"
@@ -49,8 +50,9 @@ func (s *Server) putWrappedKeys(w http.ResponseWriter, r *http.Request) {
 	}
 	for i, k := range req.Keys {
 		addr, ok := normAddress(k.Recipient)
-		if !ok || k.WrappedKey == "" || len(k.WrappedKey) > 512 {
-			writeError(w, http.StatusBadRequest, "invalid key entry")
+		// Only v2 wraps: a client (or attacker) must not downgrade a viewer to the v1 format.
+		if !ok || len(k.WrappedKey) > maxWrappedKey || !strings.HasPrefix(k.WrappedKey, wrapV2Prefix) {
+			writeError(w, http.StatusBadRequest, "invalid key entry (v2 wraps only, at most 2 KB)")
 			return
 		}
 		req.Keys[i].Recipient = addr
